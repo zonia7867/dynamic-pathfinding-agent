@@ -3,6 +3,7 @@ Pygame GUI for the Dynamic Pathfinding Agent.
 """
 
 import pygame
+import time
 import sys
 from typing import Optional, List, Tuple
 from enum import Enum
@@ -66,7 +67,7 @@ class Button:
 class PathFindingGUI:
     """Main GUI class for the pathfinding application."""
     
-    def __init__(self, width: int = 1200, height: int = 800):
+    def __init__(self, width: int = 800, height: int = 600, algorithm: AlgorithmType = AlgorithmType.A_STAR, heuristic: HeuristicType = HeuristicType.MANHATTAN):
         pygame.init()
         
         self.width = width
@@ -77,20 +78,21 @@ class PathFindingGUI:
         # Grid settings
         self.grid_rows = 20
         self.grid_cols = 20
-        self.cell_size = 24
+        self.cell_size = 22
         self.grid_x = 20
-        self.grid_y = 50
+        self.grid_y = 60
         
         # Initialize grid
         self.grid = Grid(self.grid_rows, self.grid_cols)
         self.grid.set_start(0, 0)
         self.grid.set_goal(self.grid_cols - 1, self.grid_rows - 1)
         
-        # Pathfinding
-        self.algorithm = AlgorithmType.A_STAR
-        self.heuristic = HeuristicType.MANHATTAN
+        # Pathfinding (may be set from terminal before launching GUI)
+        self.algorithm = algorithm
+        self.heuristic = heuristic
         self.path_finder: Optional[PathFinder] = None
         self.current_path: List[Tuple[int, int]] = []
+        self.search_generator = None
         
         # UI state
         self.state = UIState.IDLE
@@ -120,9 +122,7 @@ class PathFindingGUI:
             'clear_obstacles': Button(self.grid_x + self.grid_cols * self.cell_size + 30, 110, 120, 40, "Clear Map", Colors.LIGHT_GRAY),
             'generate_obstacles': Button(self.grid_x + self.grid_cols * self.cell_size + 30, 160, 120, 40, "Generate 30%", Colors.LIGHT_GRAY),
             'reset': Button(self.grid_x + self.grid_cols * self.cell_size + 30, 210, 120, 40, "Reset", Colors.ORANGE),
-            'toggle_algorithm': Button(self.grid_x + self.grid_cols * self.cell_size + 30, 310, 120, 40, "A* ↔ GBFS", Colors.CYAN),
-            'toggle_heuristic': Button(self.grid_x + self.grid_cols * self.cell_size + 30, 360, 120, 40, "Manhattan", Colors.CYAN),
-            'toggle_dynamic': Button(self.grid_x + self.grid_cols * self.cell_size + 30, 460, 120, 40, "Dynamic OFF", Colors.RED),
+            'toggle_dynamic': Button(self.grid_x + self.grid_cols * self.cell_size + 30, 310, 120, 40, "Dynamic OFF", Colors.RED),
         }
         return buttons
     
@@ -140,55 +140,43 @@ class PathFindingGUI:
         if grid_x < 0 or grid_x >= self.grid_cols or grid_y < 0 or grid_y >= self.grid_rows:
             return
         
-        # Left click: set start
+        # Left click: toggle obstacle
         if button == 1:
-            self.grid.set_start(grid_x, grid_y)
-        # Right click: set goal
-        elif button == 3:
-            self.grid.set_goal(grid_x, grid_y)
-        # Middle click: toggle obstacle
-        elif button == 2:
             node = self.grid.get_node(grid_x, grid_y)
             if node and node.node_type == NodeType.OBSTACLE:
                 self.grid.set_obstacle(grid_x, grid_y, False)
             else:
                 self.grid.set_obstacle(grid_x, grid_y, True)
+        # Right click: set goal (Shift+Right-click -> set start)
+        elif button == 3:
+            mods = pygame.key.get_mods()
+            if mods & pygame.KMOD_SHIFT:
+                self.grid.set_start(grid_x, grid_y)
+            else:
+                self.grid.set_goal(grid_x, grid_y)
+        # Middle click: set start (if available)
+        elif button == 2:
+            self.grid.set_start(grid_x, grid_y)
     
     def _start_search(self):
         """Start pathfinding."""
-        if self.state != UIState.IDLE and self.state != UIState.FINISHED:
+        if self.state not in (UIState.IDLE, UIState.FINISHED):
             return
-        
+
         self.path_finder = PathFinder(self.grid, self.algorithm, self.heuristic)
-        self.current_path = self.path_finder.find_path() or []
-        
-        if self.current_path:
-            self.state = UIState.FINISHED
-            self.execution_time = self.path_finder.metrics.execution_time
-            self.nodes_visited = self.path_finder.metrics.nodes_visited
-            self.path_cost = self.path_finder.metrics.path_cost
-            
-            if self.dynamic_mode and len(self.current_path) > 1:
-                self.state = UIState.DYNAMIC_MODE
-                self.agent_position = self.current_path[0]
-                self.agent_step_count = 0
-        else:
-            self.current_path = []
-            self.state = UIState.FINISHED
+        # Use stepwise generator to animate search
+        self.search_generator = self.path_finder.find_path_stepwise()
+        self.state = UIState.SEARCHING
     
     def _toggle_algorithm(self):
         """Toggle between A* and GBFS."""
-        if self.algorithm == AlgorithmType.A_STAR:
-            self.algorithm = AlgorithmType.GBFS
-        else:
-            self.algorithm = AlgorithmType.A_STAR
+        # Algorithm selection moved to terminal menu; keep placeholder
+        pass
     
     def _toggle_heuristic(self):
         """Toggle between Manhattan and Euclidean distance."""
-        if self.heuristic == HeuristicType.MANHATTAN:
-            self.heuristic = HeuristicType.EUCLIDEAN
-        else:
-            self.heuristic = HeuristicType.MANHATTAN
+        # Heuristic selection moved to terminal menu; keep placeholder
+        pass
     
     def _toggle_dynamic_mode(self):
         """Toggle dynamic mode"""
@@ -196,8 +184,28 @@ class PathFindingGUI:
     
     def _clear_obstacles(self):
         """Clear all obstacles."""
+        # Clear obstacles and reset any search/visualization state
         self.grid.clear_obstacles()
+
+        # Reset node search attributes so visited/frontier highlighting clears
+        self.grid.reset_search_state()
+
+        # Clear path and metrics
         self.current_path = []
+        self.execution_time = 0.0
+        self.nodes_visited = 0
+        self.path_cost = 0
+
+        # Clear pathfinder visualization sets if present
+        if self.path_finder:
+            try:
+                self.path_finder.frontier_nodes.clear()
+                self.path_finder.visited_nodes.clear()
+            except Exception:
+                pass
+
+        # Stop any running search generator
+        self.search_generator = None
         self.state = UIState.IDLE
     
     def _generate_obstacles(self):
@@ -302,9 +310,7 @@ class PathFindingGUI:
         for button in self.buttons.values():
             button.draw(self.screen, self.small_font)
         
-        # Update button texts
-        self.buttons['toggle_algorithm'].text = f"A*" if self.algorithm == AlgorithmType.A_STAR else "GBFS"
-        self.buttons['toggle_heuristic'].text = "Manhattan" if self.heuristic == HeuristicType.MANHATTAN else "Euclidean"
+        # Update dynamic toggle button text
         self.buttons['toggle_dynamic'].text = "Dynamic ON" if self.dynamic_mode else "Dynamic OFF"
         self.buttons['toggle_dynamic'].color = Colors.GREEN if self.dynamic_mode else Colors.RED
         
@@ -312,13 +318,30 @@ class PathFindingGUI:
         metrics_x = self.grid_x + self.grid_cols * self.cell_size + 30
         metrics_y = 550
         
+        # Compute real-time metrics from the active PathFinder if available
+        nodes_visited_val = self.nodes_visited
+        path_cost_val = self.path_cost
+        exec_time_val = self.execution_time
+        
+        if self.path_finder:
+            try:
+                nodes_visited_val = self.path_finder.metrics.nodes_visited
+                path_cost_val = self.path_finder.metrics.path_cost
+                # If the search has started but not finished, compute elapsed time
+                if self.path_finder.metrics.start_time and not self.path_finder.metrics.end_time:
+                    exec_time_val = (time.time() - self.path_finder.metrics.start_time) * 1000
+                else:
+                    exec_time_val = self.path_finder.metrics.execution_time
+            except Exception:
+                pass
+
         metrics_info = [
             f"Algorithm: {self.algorithm.value}",
             f"Heuristic: {self.heuristic.value}",
             "",
-            f"Nodes Visited: {self.nodes_visited}",
-            f"Path Cost: {self.path_cost}",
-            f"Execution Time: {self.execution_time:.2f}ms",
+            f"Nodes Visited: {nodes_visited_val}",
+            f"Path Cost: {path_cost_val}",
+            f"Execution Time: {exec_time_val:.2f}ms",
             "",
             f"Grid: {self.grid_rows}x{self.grid_cols}",
             f"State: {self.state.name}",
@@ -381,10 +404,6 @@ class PathFindingGUI:
                     self._generate_obstacles()
                 elif self.buttons['reset'].is_clicked(mouse_pos):
                     self._reset()
-                elif self.buttons['toggle_algorithm'].is_clicked(mouse_pos):
-                    self._toggle_algorithm()
-                elif self.buttons['toggle_heuristic'].is_clicked(mouse_pos):
-                    self._toggle_heuristic()
                 elif self.buttons['toggle_dynamic'].is_clicked(mouse_pos):
                     self._toggle_dynamic_mode()
                 else:
@@ -394,11 +413,50 @@ class PathFindingGUI:
             elif event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_ESCAPE:
                     return False
+                # Press 's' to set start at current mouse position
+                elif event.key == pygame.K_s:
+                    x_offset = mouse_pos[0] - self.grid_x
+                    y_offset = mouse_pos[1] - self.grid_y
+                    if x_offset >= 0 and y_offset >= 0:
+                        grid_x = x_offset // self.cell_size
+                        grid_y = y_offset // self.cell_size
+                        if 0 <= grid_x < self.grid_cols and 0 <= grid_y < self.grid_rows:
+                            self.grid.set_start(grid_x, grid_y)
+                # Press 'g' to set goal at current mouse position
+                elif event.key == pygame.K_g:
+                    x_offset = mouse_pos[0] - self.grid_x
+                    y_offset = mouse_pos[1] - self.grid_y
+                    if x_offset >= 0 and y_offset >= 0:
+                        grid_x = x_offset // self.cell_size
+                        grid_y = y_offset // self.cell_size
+                        if 0 <= grid_x < self.grid_cols and 0 <= grid_y < self.grid_rows:
+                            self.grid.set_goal(grid_x, grid_y)
         
         return True
     
     def update(self):
         """Update game logic."""
+        # If executing a stepwise search, advance one step per frame
+        if self.state == UIState.SEARCHING and self.search_generator is not None:
+            try:
+                next(self.search_generator)
+            except StopIteration as stop:
+                # Generator finished and may have returned a path
+                result = stop.value
+                self.current_path = result or []
+                self.execution_time = self.path_finder.metrics.execution_time
+                self.nodes_visited = self.path_finder.metrics.nodes_visited
+                self.path_cost = self.path_finder.metrics.path_cost
+
+                if self.current_path and self.dynamic_mode and len(self.current_path) > 1:
+                    self.state = UIState.DYNAMIC_MODE
+                    self.agent_position = self.current_path[0]
+                    self.agent_step_count = 0
+                else:
+                    self.state = UIState.FINISHED
+                self.search_generator = None
+            return
+
         self._update_dynamic_mode()
     
     def draw(self):
